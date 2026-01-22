@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>幼兒粵語識字遊戲</title>
+    <style>
+        /* CSS 樣式設定 */
+        body {
+            font-family: "Microsoft JhengHei", "Heiti TC", sans-serif;
+            margin: 0;
+            padding: 0;
+            height: 100vh;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            /* 預設背景 */
+            background-color: #f0f8ff;
+        }
+
+        /* 柔和彩虹背景動畫 */
+        .rainbow-bg {
+            background: linear-gradient(135deg, #ffecd2 0%, #fcb69f 25%, #a1c4fd 50%, #c2e9fb 75%, #e0c3fc 100%);
+            background-size: 400% 400%;
+            animation: gradientMove 15s ease infinite;
+        }
+
+        @keyframes gradientMove {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+
+        h1 { font-size: 2.5rem; color: #555; }
+        p { font-size: 1.5rem; color: #666; }
+
+        /* 遊戲中的大字卡 */
+        .word-card {
+            font-size: 8rem; /* 字體超大 */
+            font-weight: bold;
+            color: #333;
+            margin: 20px 0;
+            text-shadow: 3px 3px 0px rgba(255,255,255,0.5);
+            transition: transform 0.3s;
+        }
+
+        /* 按鈕樣式 */
+        button {
+            padding: 15px 40px;
+            font-size: 1.5rem;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            background-color: #FF9A9E;
+            color: white;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.2);
+            margin-top: 20px;
+        }
+        button:hover { background-color: #ff758c; }
+
+        /* 老師專用的跳過按鈕 */
+        .skip-btn {
+            background-color: #ddd;
+            color: #666;
+            font-size: 1rem;
+            padding: 10px 20px;
+            margin-top: 50px;
+        }
+
+        /* 頁面切換控制 */
+        #game-screen, #end-screen { display: none; }
+        
+        /* 麥克風狀態提示 */
+        .mic-status {
+            font-size: 1.2rem;
+            color: #e67e22;
+            margin-top: 10px;
+            min-height: 30px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="start-screen">
+        <h1>粵語識字互動遊戲</h1>
+        <p>老師請按下方按鈕開始</p>
+        <button onclick="startGame()">開始遊戲</button>
+        <p style="font-size: 1rem; color: #999; margin-top: 30px;">
+            ⚠️ 注意：請使用 Google Chrome 瀏覽器<br>
+            並允許麥克風權限
+        </p>
+    </div>
+
+    <div id="game-screen">
+        <p>小朋友，請大聲讀出：</p>
+        
+        <div id="word-display" class="word-card">準備中...</div>
+        
+        <div id="mic-hint" class="mic-status">🎤 聆聽中...</div>
+        
+        <div id="progress" style="color: #777; margin-top: 10px;"></div>
+
+        <button class="skip-btn" onclick="manualPass()">老師按此直接過關 (跳過)</button>
+    </div>
+
+    <div id="end-screen">
+        <h1>太棒了！🎉</h1>
+        <p>所有字都讀啱晒喇！</p>
+        <button onclick="location.reload()">再玩一次</button>
+    </div>
+
+    <script>
+        // === 1. 題目設定 ===
+        const originalWords = [
+            "醫生", "護士", "郵差",
+            "學校", "公園", "醫院",
+            "衣服", "教堂", "玩具店"
+        ];
+        
+        let gameQueue = [];       // 存放洗牌後的題目
+        let currentWord = "";     // 當前題目
+        let isSpeaking = false;   // 避免電腦講話時收音
+        let recognition;          // 語音識別物件
+
+        // === 2. 語音識別設定 (Web Speech API) ===
+        // 檢查瀏覽器是否支援
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+        if (SpeechRecognition) {
+            recognition = new SpeechRecognition();
+            recognition.lang = 'yue-Hant-HK'; // 設定為廣東話
+            recognition.continuous = true;    // 持續收音
+            recognition.interimResults = false;
+
+            recognition.onresult = function(event) {
+                if (isSpeaking) return; 
+
+                const last = event.results.length - 1;
+                const spokenText = event.results[last][0].transcript.trim();
+                
+                // 顯示聽到的字 (方便老師除錯，實際上課可註解掉)
+                console.log("收到語音:", spokenText);
+                
+                checkAnswer(spokenText);
+            };
+
+            recognition.onend = function() {
+                // 如果斷線自動重連
+                if (document.getElementById('game-screen').style.display === 'block' && !isSpeaking) {
+                    try { recognition.start(); } catch(e) {}
+                }
+            };
+        } else {
+            alert("您的瀏覽器不支援語音識別，請使用 Google Chrome 電腦版。");
+        }
+
+        // === 3. 遊戲邏輯 ===
+
+        function startGame() {
+            // 洗牌算法 (Fisher-Yates Shuffle) - 確保隨機且不重複
+            gameQueue = [...originalWords];
+            for (let i = gameQueue.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [gameQueue[i], gameQueue[j]] = [gameQueue[j], gameQueue[i]];
+            }
+
+            // 切換畫面
+            document.getElementById('start-screen').style.display = 'none';
+            document.getElementById('game-screen').style.display = 'block';
+            document.body.classList.add('rainbow-bg'); // 加入彩虹背景
+
+            // 啟動麥克風
+            if (recognition) {
+                try { recognition.start(); } catch(e) { console.error("Mic error:", e); }
+            }
+
+            nextWord();
+        }
+
+        function nextWord() {
+            if (gameQueue.length === 0) {
+                gameFinished();
+                return;
+            }
+
+            currentWord = gameQueue.pop(); // 取出一個字
+            
+            // 更新畫面
+            const wordEl = document.getElementById('word-display');
+            wordEl.innerText = currentWord;
+            wordEl.style.color = "#333";
+            wordEl.style.transform = "scale(1)";
+            
+            document.getElementById('mic-hint').innerText = "🎤 請讀出...";
+            document.getElementById('mic-hint').style.color = "#e67e22";
+            document.getElementById('progress').innerText = "剩餘：" + (gameQueue.length + 1);
+        }
+
+        function checkAnswer(text) {
+            // 模糊比對：只要包含該詞彙就算對
+            if (text.includes(currentWord)) {
+                handleSuccess();
+            }
+        }
+
+        function handleSuccess() {
+            isSpeaking = true;
+            if (recognition) recognition.stop(); // 暫停錄音
+
+            // 視覺回饋
+            const wordEl = document.getElementById('word-display');
+            wordEl.style.color = "#4CAF50"; // 變綠色
+            wordEl.style.transform = "scale(1.2)";
+            document.getElementById('mic-hint').innerText = "✅ 答啱喇！";
+            document.getElementById('mic-hint').style.color = "green";
+
+            // 語音回饋
+            speakCantonese("你答啱喇", function() {
+                // 說完後的延遲
+                setTimeout(() => {
+                    isSpeaking = false;
+                    nextWord();
+                    // 重新啟動錄音
+                    if (recognition && gameQueue.length >= 0) {
+                        try { recognition.start(); } catch(e) {}
+                    }
+                }, 1000);
+            });
+        }
+
+        // 老師手動過關
+        function manualPass() {
+            handleSuccess();
+        }
+
+        function gameFinished() {
+            document.getElementById('game-screen').style.display = 'none';
+            document.getElementById('end-screen').style.display = 'block';
+            document.body.classList.remove('rainbow-bg'); // 移除彩虹背景
+            document.body.style.backgroundColor = "#e8f5e9"; // 結束變綠色淡背景
+            if (recognition) recognition.stop();
+        }
+
+        // === 4. 語音合成 (TTS) ===
+        function speakCantonese(text, callback) {
+            if (!window.speechSynthesis) return;
+            
+            window.speechSynthesis.cancel(); // 停止之前的聲音
+
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'zh-HK';
+            utterance.rate = 1;
+
+            // 嘗試抓取粵語聲音
+            const voices = window.speechSynthesis.getVoices();
+            const cantoneseVoice = voices.find(v => v.lang.includes('HK') || v.lang.includes('yue'));
+            if (cantoneseVoice) utterance.voice = cantoneseVoice;
+
+            utterance.onend = function() {
+                if (callback) callback();
+            };
+
+            window.speechSynthesis.speak(utterance);
+        }
+        
+        // 預載聲音列表
+        window.speechSynthesis.getVoices();
+
+    </script>
+</body>
+</html>
